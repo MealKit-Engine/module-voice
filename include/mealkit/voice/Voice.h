@@ -20,7 +20,9 @@ inline constexpr u32 kSampleRate = 48000;
 inline constexpr u32 kFrameSamples = 960;    // 20 ms at 48 kHz, mono
 inline constexpr u32 kFrameMs = 20;
 inline constexpr u32 kMaxPayload = 400;      // an encoded frame never exceeds this (24 kbps is about 60 bytes)
-inline constexpr u32 kHeaderBytes = 3;       // slot u8, sequence u16 (little endian)
+inline constexpr u32 kHeaderBytes = 4;       // slot u8, sequence u16 (little endian), channel u8 (the net module reads the last byte for team chat)
+inline constexpr u8 kChannelAll = 0;         // everyone hears it
+inline constexpr u8 kChannelTeam = 1;        // only the sender's team (the host decides who that is: LockstepSession::setVoiceGroup)
 inline constexpr u32 kMaxPacket = kHeaderBytes + kMaxPayload;
 
 struct EncoderConfig {
@@ -77,14 +79,15 @@ private:
     void* m_dec = nullptr;
 };
 
-// The voice packet (sent on the unreliable voice channel, V2): [slot u8][sequence u16 LE][Opus payload]
+// The voice packet (sent on the unreliable voice channel, V2): [slot u8][sequence u16 LE][channel u8][Opus payload]
 struct Packet {
     u8 slot = 0;
     u16 seq = 0;
+    u8 channel = kChannelAll;
     const u8* payload = nullptr;
     u32 size = 0;
 };
-u32 writePacket(u8 slot, u16 seq, const u8* payload, u32 size, u8* out, u32 cap);  // bytes written, 0 if it does not fit
+u32 writePacket(u8 slot, u16 seq, const u8* payload, u32 size, u8* out, u32 cap, u8 channel = kChannelAll);  // bytes written, 0 if it does not fit
 bool readPacket(const u8* data, u32 size, Packet& out);                           // false for a short or oversized packet
 
 // A file as a fake microphone, so an agent can check the pipeline without a device: 16-bit PCM WAV, mono, 48 kHz.
@@ -184,7 +187,8 @@ public:
     void setSend(Send send) { m_send = std::move(send); }
     // A 20 ms microphone frame; talkHeld = the voice_talk action is down. true if a packet went out. Nothing is encoded in TalkMode::Off;
     // PushToTalk opens the gate while talkHeld (and keeps the 200 ms tail); Activation lets the level decide
-    bool pushMic(const float* pcm, bool talkHeld = false);
+    // channel = kChannelAll or kChannelTeam for the packet this frame makes
+    bool pushMic(const float* pcm, bool talkHeld = false, u8 channel = kChannelAll);
     void setMode(TalkMode mode) { m_mode = mode; }
     TalkMode mode() const { return m_mode; }
     void setMicVolume(float volume);   // 0..2, applied before the gate and the encoder
@@ -197,6 +201,10 @@ public:
     // Plays one 20 ms frame: mixes every talking slot into out (kFrameSamples). Returns how many slots were talking
     u32 pull(float* out);
     bool talking(u32 slot) const;
+    bool teamTalk(u32 slot) const { return slot < kMaxSlots && m_team[slot]; }  // the talker's last packet was team chat (show it differently)
+    // One talker's next 20 ms with the per-talker volume applied, for per-talker playback (proximity voice). false = silent
+    bool pullSlot(u32 slot, float* out);
+    bool hasSlot(u32 slot) const { return slot < kMaxSlots && m_slots[slot] != nullptr; }
     void muteSlot(u32 slot, bool muted);  // drops a talker's packets (per-player mute, V3 adds the UI)
     const JitterStats* stats(u32 slot) const;
     Encoder& encoder() { return m_encoder; }
@@ -214,6 +222,7 @@ private:
     u32 m_sent = 0, m_bytes = 0;
     std::array<std::unique_ptr<JitterBuffer>, kMaxSlots> m_slots;
     std::array<bool, kMaxSlots> m_muted{};
+    std::array<bool, kMaxSlots> m_team{};
 };
 
 // Moves audio between a microphone and speakers (any source, any sink) and a Channel, once per frame. The device glue (Device.h) fills in the
@@ -224,11 +233,16 @@ public:
         std::function<u32(float* out, u32 maxFrames)> readMic;       // captured frames, oldest first; returns how many
         std::function<void(const float* mono, u32 frames)> play;     // queue frames for the speakers
         std::function<u32()> playBuffered;                           // frames queued and not yet played
+        // Per-talker playback (proximity voice): each talking slot gets its own queue, placed in the world by the device. Both set = on
+        std::function<void(u32 slot, const float* mono, u32 frames)> playSlot;
+        std::function<u32(u32 slot)> slotBuffered;
     };
     Pump(Channel& channel, Io io) : m_channel(channel), m_io(std::move(io)) {}
-    // talkHeld = the voice_talk action is down. Sends every full microphone frame, then tops the speaker queue up to 3 frames
-    // with the mix of everyone talking (silence when nobody is)
-    void update(bool talkHeld);
+    // talkHeld = the voice_talk action is down, teamHeld = the team talk action (sent on the team channel). Sends every full microphone
+    // frame, then tops the speaker queue up to 3 frames with the mix of everyone talking (silence when nobody is), or, with the per-talker
+    // functions set and perTalker(true), tops up each talker's own queue
+    void update(bool talkHeld, bool teamHeld = false);
+    void setPerTalker(bool on) { m_perTalker = on; }
     u32 micFrames() const { return m_micFrames; }
 
 private:
@@ -236,6 +250,7 @@ private:
     Io m_io;
     std::vector<float> m_pending;
     u32 m_micFrames = 0;
+    bool m_perTalker = false;
 };
 
 }  // namespace mealkit::voice
