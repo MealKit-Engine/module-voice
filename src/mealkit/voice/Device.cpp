@@ -1,4 +1,3 @@
-// Vendored copy of module-voice v0.8.0; change it in that repo (tools\module.ps1 update), not here.
 #include "mealkit/voice/Device.h"
 
 #include "mealkit/audio/Audio.h"
