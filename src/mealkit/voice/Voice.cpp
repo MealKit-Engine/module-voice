@@ -33,7 +33,7 @@ u32 Encoder::encode(const float* pcm, u8* out) {
     double sum = 0.0;
     for (u32 i = 0; i < kFrameSamples; ++i) sum += static_cast<double>(pcm[i]) * pcm[i];
     m_level = static_cast<float>(std::sqrt(sum / kFrameSamples));
-    if (m_level >= m_config.gateThreshold) {
+    if (m_force || m_level >= m_config.gateThreshold) {
         if (!m_open) opus_encoder_ctl(static_cast<OpusEncoder*>(m_enc), OPUS_RESET_STATE);  // a new burst starts clean
         m_open = true;
         m_hang = m_config.hangFrames;
@@ -368,12 +368,54 @@ bool JitterBuffer::pull(float* pcm) {
     return true;
 }
 
-Channel::Channel(const EncoderConfig& config) : m_encoder(config) {}
+
+bool BlockList::load(const std::string& path) {
+    m_keys.clear();
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::string line;
+    int ch;
+    auto flush = [&] {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (!line.empty() && line[0] != '#' && !blocked(line) && m_keys.size() < 1000) m_keys.push_back(line);
+        line.clear();
+    };
+    while ((ch = std::fgetc(f)) != EOF) {
+        if (ch == '\n') flush();
+        else if (line.size() < 256) line.push_back(static_cast<char>(ch));
+    }
+    flush();
+    std::fclose(f);
+    return true;
+}
+
+bool BlockList::save(const std::string& path) const {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    std::fputs("# MealKit voice chat block list: one person per line\n", f);
+    for (const std::string& k : m_keys) std::fprintf(f, "%s\n", k.c_str());
+    return std::fclose(f) == 0;
+}
+
+bool BlockList::blocked(const std::string& key) const { return std::find(m_keys.begin(), m_keys.end(), key) != m_keys.end(); }
+
+void BlockList::block(const std::string& key) {
+    if (!key.empty() && key.find('\n') == std::string::npos && !blocked(key) && m_keys.size() < 1000) m_keys.push_back(key);
+}
+
+void BlockList::unblock(const std::string& key) { m_keys.erase(std::remove(m_keys.begin(), m_keys.end(), key), m_keys.end()); }
+
+Channel::Channel(const EncoderConfig& config) : m_encoder(config) { m_slotVolume.fill(1.0f); }
 Channel::~Channel() = default;
 
-bool Channel::pushMic(const float* pcm) {
+bool Channel::pushMic(const float* pcm, bool talkHeld) {
+    if (m_mode == TalkMode::Off || !pcm) return false;
+    float scaled[kFrameSamples];
+    for (u32 i = 0; i < kFrameSamples; ++i) scaled[i] = std::clamp(pcm[i] * m_micVolume, -1.0f, 1.0f);
+    m_encoder.setForceOpen(m_mode == TalkMode::PushToTalk && talkHeld);
+    if (m_mode == TalkMode::PushToTalk && !talkHeld && !m_encoder.speaking()) return false;  // not talking, tail over
     u8 payload[kMaxPayload], packet[kMaxPacket];
-    const u32 n = m_encoder.encode(pcm, payload);
+    const u32 n = m_encoder.encode(scaled, payload);
     if (n == 0 || !m_send) return false;
     const u32 total = writePacket(0, m_seq, payload, n, packet, sizeof(packet));
     if (total == 0 || !m_send(packet, total)) return false;
@@ -382,6 +424,13 @@ bool Channel::pushMic(const float* pcm) {
     m_bytes += total;
     return true;
 }
+
+void Channel::setMicVolume(float volume) { m_micVolume = std::clamp(volume, 0.0f, 2.0f); }
+void Channel::setOutVolume(float volume) { m_outVolume = std::clamp(volume, 0.0f, 2.0f); }
+void Channel::setSlotVolume(u32 slot, float volume) {
+    if (slot < kMaxSlots) m_slotVolume[slot] = std::clamp(volume, 0.0f, 2.0f);
+}
+float Channel::slotVolume(u32 slot) const { return slot < kMaxSlots ? m_slotVolume[slot] : 1.0f; }
 
 void Channel::receive(const u8* packet, u32 size, f64 now) {
     Packet p;
@@ -395,12 +444,13 @@ u32 Channel::pull(float* out) {
     std::fill(out, out + kFrameSamples, 0.0f);
     float frame[kFrameSamples];
     u32 talkers = 0;
-    for (auto& slot : m_slots) {
-        if (!slot || !slot->pull(frame)) continue;
+    for (u32 s = 0; s < kMaxSlots; ++s) {
+        if (!m_slots[s] || !m_slots[s]->pull(frame)) continue;
         ++talkers;
-        for (u32 i = 0; i < kFrameSamples; ++i) out[i] += frame[i];
+        const float gain = m_slotVolume[s];
+        for (u32 i = 0; i < kFrameSamples; ++i) out[i] += frame[i] * gain;
     }
-    for (u32 i = 0; i < kFrameSamples; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
+    for (u32 i = 0; i < kFrameSamples; ++i) out[i] = std::clamp(out[i] * m_outVolume, -1.0f, 1.0f);
     return talkers;
 }
 
