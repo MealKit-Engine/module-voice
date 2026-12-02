@@ -253,4 +253,16 @@ private:
     bool m_perTalker = false;
 };
 
+// What one active talker costs on the network, measured by encoding ten seconds of voice-like audio with the given settings. "Wire" adds what
+// each packet carries around the voice packet: the session header (5 bytes), the encryption (21 bytes, when on) and IPv4 + UDP (28 bytes).
+// The host forwards every talker's packets to the other players, so a host's upload is this times the talkers times (players - 1).
+struct BandwidthReport {
+    double packetsPerSecond = 0.0;
+    double voiceBytesPerSecond = 0.0;  // voice packets only: header + Opus payload
+    double wireBytesPerSecond = 0.0;   // including the session header, encryption and IP/UDP
+    double bytesPerPacket = 0.0;       // voice packet size
+};
+BandwidthReport measureBandwidth(const EncoderConfig& config = {}, bool encrypted = true, u32 seconds = 10);
+std::string bandwidthText(const BandwidthReport& report);  // one report line: "voice  per active talker: ..."
+
 }  // namespace mealkit::voice
