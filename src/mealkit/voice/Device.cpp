@@ -11,6 +11,7 @@ struct Device::Impl {
     mkaudio::Capture capture;
     audio::Engine* audio = nullptr;
     u32 stream = 0;
+    bool micOpen = false;
     std::unique_ptr<Pump> pump;
 };
 
@@ -22,7 +23,7 @@ bool Device::start(audio::Engine& audio, Channel& channel, const std::string& in
     mkaudio::CaptureDesc desc;
     desc.device = inputDevice;
     desc.log = [](mkaudio::LogLevel, const std::string& text) { MEALKIT_WARN("Voice: %s", text.c_str()); };
-    if (!m->capture.open(desc)) return false;
+    m->micOpen = m->capture.open(desc); // without a microphone the player can still listen
     m->stream = audio.openStream("voice", kSampleRate);
     if (m->stream == 0) {
         m->capture.close();
@@ -48,6 +49,7 @@ void Device::stop() {
 }
 
 bool Device::running() const { return m->pump != nullptr; }
+bool Device::micOpen() const { return m->pump != nullptr && m->micOpen; }
 void Device::update(bool talkHeld) {
     if (m->pump) m->pump->update(talkHeld);
 }
