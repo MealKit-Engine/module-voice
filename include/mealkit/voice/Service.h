@@ -42,6 +42,8 @@ public:
     void block(const std::string& name, const std::string& userFolder);
     void unblock(const std::string& name, const std::string& userFolder);
     const BlockList& blockList() const { return m_blocked; }
+    // Several lines for a debug window: mode, microphone, level, packets and bytes, and per talker the jitter buffer numbers (loss, late, FEC)
+    std::string debugText() const;
 
 private:
     Channel m_channel;

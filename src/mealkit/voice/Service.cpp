@@ -2,6 +2,8 @@
 
 #include "mealkit/net/Lockstep.h"
 
+#include <cstdio>
+
 namespace mealkit::voice {
 
 Service::Service() = default;
@@ -39,6 +41,32 @@ void Service::update(net::LockstepSession& session, audio::Engine* audio, const 
     // People the player blocked, by name (the lobby list in player index order)
     const auto& members = session.lobbyMembers();
     for (const auto& member : members) m_channel.muteSlot(member.player, m_blocked.blocked(member.name));
+}
+
+std::string Service::debugText() const {
+    static const char* const kModes[] = {"off", "push to talk", "voice activation"};
+    char line[256];
+    std::string out;
+    std::snprintf(line, sizeof(line), "mode %s | microphone %s | speakers %s\n", kModes[static_cast<u32>(m_mode) % 3],
+                  m_device.micOpen() ? "open" : "closed", m_device.running() ? "open" : "closed");
+    out += line;
+    std::snprintf(line, sizeof(line), "input level %.3f%s | sent %u packets, %u bytes\n", m_channel.encoder().level(),
+                  m_channel.localSpeaking() ? " (speaking)" : "", m_channel.packetsSent(), m_channel.bytesSent());
+    out += line;
+    if (m_bound) {
+        std::snprintf(line, sizeof(line), "session voice bytes: %llu sent, %llu received%s\n",
+                      static_cast<unsigned long long>(m_bound->voiceBytesSent()), static_cast<unsigned long long>(m_bound->voiceBytesReceived()),
+                      m_bound->voiceMuted(0) && !m_bound->isHost() ? " | MUTED BY HOST" : "");
+        out += line;
+    }
+    for (u32 slot = 0; slot < Channel::kMaxSlots; ++slot) {
+        const JitterStats* st = m_channel.stats(slot);
+        if (!st) continue;
+        std::snprintf(line, sizeof(line), "talker %u%s: %u received, %u late, %u from FEC, %u concealed, buffer %u/%u frames\n", slot,
+                      m_channel.talking(slot) ? " (talking)" : "", st->received, st->late, st->recovered, st->concealed, st->buffered, st->target);
+        out += line;
+    }
+    return out;
 }
 
 void Service::block(const std::string& name, const std::string& userFolder) {
