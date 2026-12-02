@@ -200,6 +200,7 @@ public:
     void muteSlot(u32 slot, bool muted);  // drops a talker's packets (per-player mute, V3 adds the UI)
     const JitterStats* stats(u32 slot) const;
     Encoder& encoder() { return m_encoder; }
+    const Encoder& encoder() const { return m_encoder; }
     u32 packetsSent() const { return m_sent; }
     u32 bytesSent() const { return m_bytes; }
 
