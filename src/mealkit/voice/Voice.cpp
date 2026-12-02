@@ -464,4 +464,27 @@ void Channel::muteSlot(u32 slot, bool muted) {
 
 const JitterStats* Channel::stats(u32 slot) const { return slot < kMaxSlots && m_slots[slot] ? &m_slots[slot]->stats() : nullptr; }
 
+
+void Pump::update(bool talkHeld) {
+    float chunk[kFrameSamples];
+    if (m_io.readMic) {
+        for (u32 n; (n = m_io.readMic(chunk, kFrameSamples)) > 0;) {
+            m_pending.insert(m_pending.end(), chunk, chunk + n);
+            if (m_pending.size() > kFrameSamples * 25) m_pending.erase(m_pending.begin(), m_pending.end() - kFrameSamples * 25); // 0.5 s at most
+        }
+        size_t used = 0;
+        for (; used + kFrameSamples <= m_pending.size(); used += kFrameSamples) {
+            m_channel.pushMic(&m_pending[used], talkHeld);
+            ++m_micFrames;
+        }
+        m_pending.erase(m_pending.begin(), m_pending.begin() + static_cast<std::ptrdiff_t>(used));
+    }
+    if (m_io.play && m_io.playBuffered) {
+        for (int guard = 0; guard < 8 && m_io.playBuffered() < kFrameSamples * 3; ++guard) {
+            m_channel.pull(chunk);
+            m_io.play(chunk, kFrameSamples);
+        }
+    }
+}
+
 }  // namespace mealkit::voice

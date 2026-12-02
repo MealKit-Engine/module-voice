@@ -215,4 +215,26 @@ private:
     std::array<bool, kMaxSlots> m_muted{};
 };
 
+// Moves audio between a microphone and speakers (any source, any sink) and a Channel, once per frame. The device glue (Device.h) fills in the
+// functions with a real microphone and the audio engine; tests fill them with a file and a buffer.
+class Pump {
+public:
+    struct Io {
+        std::function<u32(float* out, u32 maxFrames)> readMic;       // captured frames, oldest first; returns how many
+        std::function<void(const float* mono, u32 frames)> play;     // queue frames for the speakers
+        std::function<u32()> playBuffered;                           // frames queued and not yet played
+    };
+    Pump(Channel& channel, Io io) : m_channel(channel), m_io(std::move(io)) {}
+    // talkHeld = the voice_talk action is down. Sends every full microphone frame, then tops the speaker queue up to 3 frames
+    // with the mix of everyone talking (silence when nobody is)
+    void update(bool talkHeld);
+    u32 micFrames() const { return m_micFrames; }
+
+private:
+    Channel& m_channel;
+    Io m_io;
+    std::vector<float> m_pending;
+    u32 m_micFrames = 0;
+};
+
 }  // namespace mealkit::voice
