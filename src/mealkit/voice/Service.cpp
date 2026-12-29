@@ -40,7 +40,7 @@ void Service::update(net::LockstepSession& session, audio::Engine* audio, const 
 
     // People the player blocked, by name (the lobby list in player index order)
     const auto& members = session.lobbyMembers();
-    for (const auto& member : members) m_channel.muteSlot(member.player, m_blocked.blocked(member.name));
+    for (const auto& member : members) m_channel.muteSlot(member.player, m_blocked.blocked(member.name) || (member.player < 32 && (m_blockedPlayers & (1u << member.player)) != 0));
 }
 
 std::string Service::debugText() const {
